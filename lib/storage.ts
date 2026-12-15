@@ -31,6 +31,8 @@ function mapMaterial(row: any): Material {
     fileName: row.file_name || undefined,
     fileSize: row.file_size || undefined,
     filePath: row.file_path || undefined,
+    mimeType: row.mime_type || undefined,
+    storageProvider: row.storage_provider || undefined,
     allowDownload: row.allow_download,
     status: row.status,
     publishedAt: row.published_at
@@ -74,6 +76,33 @@ function isMissingDatabaseTable(error: unknown): boolean {
     value.code === "PGRST205" ||
     (value.message || "").includes("Could not find the table")
   );
+}
+
+function isMissingColumnError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const value = error as { code?: string; message?: string };
+  const msg = (value.message || "").toLowerCase();
+  return (
+    value.code === "PGRST204" ||
+    value.code === "42703" ||
+    msg.includes("column") && (msg.includes("does not exist") || msg.includes("could not find"))
+  );
+}
+
+async function cleanupStoredFile(
+  filePath?: string,
+  storageProvider?: string,
+): Promise<void> {
+  if (!filePath || typeof window === "undefined") return;
+  try {
+    await fetch("/api/files/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filePath, storageProvider }),
+    });
+  } catch {
+    // Best-effort cleanup
+  }
 }
 
 function normalizeDemoUserId(id: string, role?: string): string {
@@ -170,7 +199,7 @@ export const MaterialService = {
     }
 
     const now = new Date().toISOString();
-    const row = {
+    const row: Record<string, unknown> = {
       owner_id: material.ownerId.startsWith("user-guru")
         ? "11111111-1111-1111-1111-111111111111"
         : material.ownerId,
@@ -183,6 +212,8 @@ export const MaterialService = {
       file_name: material.fileName || null,
       file_size: material.fileSize || null,
       file_path: material.filePath || null,
+      mime_type: material.mimeType || null,
+      storage_provider: material.storageProvider || "supabase",
       canvas_url: material.canvasUrl || null,
       page_count: material.pageCount || 1,
       preview_content: material.previewContent || null,
@@ -192,11 +223,25 @@ export const MaterialService = {
       created_at: now,
     };
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("modules")
       .insert(row)
       .select("*")
       .single();
+
+    if (error && isMissingColumnError(error)) {
+      const legacyRow = { ...row };
+      delete legacyRow.mime_type;
+      delete legacyRow.storage_provider;
+      const retry = await supabase
+        .from("modules")
+        .insert(legacyRow)
+        .select("*")
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
     if (error) {
       if (isMissingDatabaseTable(error)) {
         const created: Material = {
@@ -232,7 +277,7 @@ export const MaterialService = {
       return list[index];
     }
 
-    const row: any = {};
+    const row: Record<string, unknown> = {};
     if (updates.ownerName !== undefined) row.owner_name = updates.ownerName;
     if (updates.title !== undefined) row.title = updates.title;
     if (updates.subject !== undefined) row.subject = updates.subject;
@@ -244,18 +289,37 @@ export const MaterialService = {
     if (updates.canvasUrl !== undefined) row.canvas_url = updates.canvasUrl;
     if (updates.fileName !== undefined) row.file_name = updates.fileName;
     if (updates.fileSize !== undefined) row.file_size = updates.fileSize;
+    if (updates.filePath !== undefined) row.file_path = updates.filePath;
+    if (updates.mimeType !== undefined) row.mime_type = updates.mimeType;
+    if (updates.storageProvider !== undefined)
+      row.storage_provider = updates.storageProvider;
     if (updates.allowDownload !== undefined)
       row.allow_download = updates.allowDownload;
     if (updates.status !== undefined) row.status = updates.status;
     if (updates.previewContent !== undefined)
       row.preview_content = updates.previewContent;
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("modules")
       .update(row)
       .eq("id", id)
       .select("*")
       .single();
+
+    if (error && isMissingColumnError(error)) {
+      const legacyRow = { ...row };
+      delete legacyRow.mime_type;
+      delete legacyRow.storage_provider;
+      const retry = await supabase
+        .from("modules")
+        .update(legacyRow)
+        .eq("id", id)
+        .select("*")
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
     if (error) {
       if (isMissingDatabaseTable(error)) return null;
       throw error;
@@ -265,9 +329,12 @@ export const MaterialService = {
   },
 
   async delete(id: string): Promise<boolean> {
+    const existing = await this.getById(id).catch(() => undefined);
+
     if (!isSupabaseConfigured || !supabase) {
       const list = (await this.getAll()).filter((m) => m.id !== id);
       localStorage.setItem("arsip_sdn5_materials", JSON.stringify(list));
+      await cleanupStoredFile(existing?.filePath, existing?.storageProvider);
       dispatchUpdate();
       return true;
     }
@@ -277,6 +344,7 @@ export const MaterialService = {
       if (isMissingDatabaseTable(error)) return true;
       throw error;
     }
+    await cleanupStoredFile(existing?.filePath, existing?.storageProvider);
     dispatchUpdate();
     return true;
   },

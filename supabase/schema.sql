@@ -30,14 +30,20 @@ create policy "Pengguna hanya dapat mengubah profil sendiri"
 create table if not exists public.modules (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null references public.profiles(id) on delete cascade,
+  owner_name text,
   title text not null,
   subject text not null,                        -- 'Matematika', 'IPAS', 'Bahasa Indonesia', dll
   grade smallint not null check (grade between 1 and 6),
   kind text not null check (kind in ('pdf', 'ppt', 'canvas')),
   description text,
-  file_path text,                               -- path berkas di Supabase Storage
+  file_path text,                               -- object key berkas di Cloudflare R2 / Storage
+  file_name text,                               -- nama berkas asli beserta ekstensi (.pdf, .pptx)
+  file_size text,                               -- ukuran berkas (misal: 2.4 MB)
+  mime_type text,                               -- MIME type asli (misal: application/pdf)
+  storage_provider text not null default 'supabase' check (storage_provider in ('r2', 'supabase', 'local')),
   canvas_url text,                              -- terisi jika kind = 'canvas'
   page_count int default 1,
+  preview_content jsonb,
   allow_download boolean not null default true, -- Saklar izin unduh
   status text not null default 'draf' check (status in ('draf', 'terbit')),
   published_at timestamptz,

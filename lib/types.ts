@@ -27,6 +27,8 @@ export interface Material {
   fileName?: string;
   fileSize?: string;
   filePath?: string;
+  mimeType?: string;
+  storageProvider?: "r2" | "supabase" | "local";
   allowDownload: boolean;
   status: MaterialStatus;
   publishedAt: string; // ISO string or formatted date
