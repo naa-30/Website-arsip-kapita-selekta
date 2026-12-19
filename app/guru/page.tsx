@@ -31,7 +31,12 @@ import {
   Eye,
   Check,
 } from "lucide-react";
-import { supabase } from "@/lib/supabase";
+import {
+  MAX_UPLOAD_SIZE_BYTES,
+  detectUploadFileMeta,
+  ensureFileExtension,
+  formatFileSize,
+} from "@/lib/file-utils";
 
 interface SimulatedUploadItem {
   id: string;
@@ -39,6 +44,56 @@ interface SimulatedUploadItem {
   pages: number;
   status: "Mengunggah" | "Selesai" | "Gagal";
   progress: number;
+}
+
+interface UploadedFileResult {
+  filePath: string;
+  fileName: string;
+  fileSize: string;
+  mimeType: string;
+  kind: MaterialKind;
+  pageCount: number;
+  storageProvider: "r2" | "supabase" | "local";
+}
+
+function formatStorageLabel(provider: "r2" | "supabase" | "local"): string {
+  if (provider === "r2") return "Cloudflare R2";
+  if (provider === "supabase") return "Supabase Storage";
+  return "Penyimpanan Lokal";
+}
+
+function getPublishErrorMessage(error: unknown): string {
+  if (typeof error === "string") return error.trim();
+  if (!error || typeof error !== "object") return "";
+
+  const value = error as {
+    code?: unknown;
+    message?: unknown;
+    details?: unknown;
+    hint?: unknown;
+  };
+  const message = typeof value.message === "string" ? value.message : "";
+  const details = typeof value.details === "string" ? value.details : "";
+  const hint = typeof value.hint === "string" ? value.hint : "";
+  const diagnostic = `${message} ${details} ${hint}`.toLowerCase();
+
+  if (
+    value.code === "42501" ||
+    diagnostic.includes("row-level security") ||
+    diagnostic.includes("row level security")
+  ) {
+    return "Akses database ditolak. Jalankan supabase/schema.sql lalu supabase/demo-migration.sql di Supabase SQL Editor.";
+  }
+
+  if (
+    diagnostic.includes("column") &&
+    (diagnostic.includes("does not exist") ||
+      diagnostic.includes("could not find"))
+  ) {
+    return "Skema Supabase belum sesuai. Jalankan supabase/schema.sql lalu supabase/demo-migration.sql.";
+  }
+
+  return message || details || hint;
 }
 
 export default function DashboardGuruPage() {
@@ -59,8 +114,12 @@ export default function DashboardGuruPage() {
   const [allowDownload, setAllowDownload] = useState(true);
   const [pageCount, setPageCount] = useState<number>(14);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadedFile, setUploadedFile] = useState<UploadedFileResult | null>(
+    null,
+  );
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
 
-  // Upload simulation state
+  // Upload progress state
   const [uploadItems, setUploadItems] = useState<SimulatedUploadItem[]>([
     {
       id: "sim-1",
@@ -145,52 +204,135 @@ export default function DashboardGuruPage() {
     }
   };
 
-  const handleFiles = (fileList: FileList) => {
+  const uploadFileToServer = (
+    file: File,
+    uploadId: string,
+  ): Promise<UploadedFileResult> => {
+    return new Promise((resolve, reject) => {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/files/upload");
+
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          const pct = Math.min(95, Math.max(15, Math.round((event.loaded / event.total) * 90)));
+          setUploadItems((prev) =>
+            prev.map((item) =>
+              item.id === uploadId ? { ...item, progress: pct } : item,
+            ),
+          );
+        }
+      };
+
+      xhr.onload = () => {
+        try {
+          const payload = JSON.parse(xhr.responseText || "{}");
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(payload as UploadedFileResult);
+          } else {
+            reject(new Error(payload.error || "Gagal mengunggah berkas."));
+          }
+        } catch {
+          reject(new Error("Respons server tidak valid saat mengunggah."));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error("Koneksi terputus saat mengunggah berkas."));
+      xhr.send(formData);
+    });
+  };
+
+  const handleFiles = async (fileList: FileList) => {
     const file = fileList[0];
-    const fileName = file.name;
+    if (!file) return;
+
+    if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+      triggerToast("Ukuran berkas maksimal 50 MB.");
+      return;
+    }
+
+    const detected = detectUploadFileMeta(file.name, file.type);
+    if (!detected) {
+      triggerToast(
+        "Format tidak didukung. Unggah berkas PDF, PPT, atau PPTX.",
+      );
+      return;
+    }
+
+    const previousUnpublished = uploadedFile;
     setSelectedFile(file);
+    setUploadedFile(null);
+    setIsUploadingFile(true);
 
-    const isPpt = fileName.endsWith(".ppt") || fileName.endsWith(".pptx");
-    const detectedKind: MaterialKind = isPpt ? "ppt" : "pdf";
-    const estimatedPages = Math.floor(Math.random() * 12) + 6;
-
-    // Prefill form if empty
     if (!title) {
-      const cleanName = fileName.replace(/\.[^/.]+$/, "").replace(/[_-]/g, " ");
+      const cleanName = file.name.replace(/\.[^/.]+$/, "").replace(/[_-]/g, " ");
       setTitle(cleanName);
     }
-    setKind(detectedKind);
-    setPageCount(estimatedPages);
+    setKind(detected.kind);
 
+    const uploadId = `up-${Date.now()}`;
     const newItem: SimulatedUploadItem = {
-      id: `up-${Date.now()}`,
-      name: fileName,
-      pages: estimatedPages,
+      id: uploadId,
+      name: file.name,
+      pages: detected.kind === "pdf" ? 1 : pageCount,
       status: "Mengunggah",
-      progress: 25,
+      progress: 15,
     };
 
     setUploadItems((prev) => [newItem, ...prev]);
 
-    // Animate upload progress
-    setTimeout(() => {
-      setUploadItems((prev) =>
-        prev.map((item) =>
-          item.id === newItem.id ? { ...item, progress: 75 } : item,
-        ),
-      );
-    }, 400);
+    try {
+      const result = await uploadFileToServer(file, uploadId);
+      setUploadedFile(result);
+      setKind(result.kind);
+      setPageCount(result.pageCount);
 
-    setTimeout(() => {
       setUploadItems((prev) =>
         prev.map((item) =>
-          item.id === newItem.id
-            ? { ...item, progress: 100, status: "Selesai" }
+          item.id === uploadId
+            ? {
+                ...item,
+                pages: result.pageCount,
+                progress: 100,
+                status: "Selesai",
+              }
             : item,
         ),
       );
-      triggerToast(`Berkas "${fileName}" berhasil diunggah!`);
-    }, 900);
+
+      if (previousUnpublished?.filePath) {
+        fetch("/api/files/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filePath: previousUnpublished.filePath,
+            storageProvider: previousUnpublished.storageProvider,
+          }),
+        }).catch(() => {});
+      }
+
+      const providerLabel = formatStorageLabel(result.storageProvider);
+      triggerToast(
+        `Berkas "${result.fileName}" berhasil diunggah ke ${providerLabel}!`,
+      );
+    } catch (err) {
+      setSelectedFile(null);
+      setUploadedFile(null);
+      setUploadItems((prev) =>
+        prev.map((item) =>
+          item.id === uploadId
+            ? { ...item, progress: 0, status: "Gagal" }
+            : item,
+        ),
+      );
+      triggerToast(
+        err instanceof Error ? err.message : "Gagal mengunggah berkas.",
+      );
+    } finally {
+      setIsUploadingFile(false);
+    }
   };
 
   // Submit / Publish Material
@@ -198,6 +340,11 @@ export default function DashboardGuruPage() {
     e.preventDefault();
     if (!title.trim()) {
       triggerToast("Mohon masukkan judul materi.");
+      return;
+    }
+
+    if (isUploadingFile) {
+      triggerToast("Mohon tunggu hingga proses unggah berkas selesai.");
       return;
     }
 
@@ -210,33 +357,21 @@ export default function DashboardGuruPage() {
       const now = new Date();
       const dateFormatted = `${now.getDate()} ${now.toLocaleString("id-ID", { month: "short" })} ${now.getFullYear()}`;
 
-      let filePath: string | undefined;
-      let fileName: string | undefined;
+      let activeUpload = uploadedFile;
 
-      if (kind !== "canvas" && selectedFile) {
-        const extension =
-          selectedFile.name.split(".").pop()?.toLowerCase() ||
-          (kind === "ppt" ? "pptx" : "pdf");
-        fileName = selectedFile.name;
-        filePath = `modules/${Date.now()}-${selectedFile.name.replace(/[^a-zA-Z0-9.-]/g, "_")}`;
-
-        if (supabase) {
-          const { error: uploadError } = await supabase.storage
-            .from("materials")
-            .upload(filePath, selectedFile, {
-              upsert: true,
-              contentType: selectedFile.type,
-            });
-
-          if (uploadError) {
-            const missingBucket =
-              uploadError.message?.toLowerCase().includes("bucket") &&
-              uploadError.message?.toLowerCase().includes("not found");
-            if (!missingBucket) throw uploadError;
-            filePath = undefined;
-          }
-        }
+      if (kind !== "canvas" && selectedFile && !activeUpload) {
+        const uploadId = `up-${Date.now()}`;
+        activeUpload = await uploadFileToServer(selectedFile, uploadId);
       }
+
+      const resolvedFileName =
+        kind === "canvas"
+          ? undefined
+          : activeUpload?.fileName ||
+            ensureFileExtension(
+              title.trim().replace(/\s+/g, "_"),
+              kind,
+            );
 
       await MaterialService.create({
         ownerId,
@@ -244,27 +379,37 @@ export default function DashboardGuruPage() {
         title: title.trim(),
         subject,
         grade,
-        kind,
+        kind: activeUpload?.kind && kind !== "canvas" ? activeUpload.kind : kind,
         description:
           description.trim() ||
           `Materi tambahan ${subject} untuk kelas ${grade}. Dibuat oleh ${ownerName}.`,
-        pageCount: kind === "canvas" ? 1 : pageCount,
+        pageCount:
+          kind === "canvas"
+            ? 1
+            : activeUpload?.pageCount || pageCount,
         canvasUrl:
           kind === "canvas"
             ? canvasUrl.trim() || "https://canva.com/design/SDN5Demo/view"
             : undefined,
-        fileName:
+        fileName: resolvedFileName,
+        fileSize:
           kind === "canvas"
             ? undefined
-            : fileName ||
-              `${title.replace(/\s+/g, "_")}.${kind === "ppt" ? "pptx" : "pdf"}`,
-        fileSize: selectedFile
-          ? `${(selectedFile.size / 1024 / 1024).toFixed(1)} MB`
-          : "3.2 MB",
+            : activeUpload?.fileSize ||
+              (selectedFile ? formatFileSize(selectedFile.size) : "1.0 MB"),
+        filePath: kind === "canvas" ? undefined : activeUpload?.filePath,
+        mimeType:
+          kind === "canvas"
+            ? undefined
+            : activeUpload?.mimeType ||
+              (kind === "ppt"
+                ? "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                : "application/pdf"),
+        storageProvider:
+          kind === "canvas" ? undefined : activeUpload?.storageProvider || "supabase",
         allowDownload,
         status: "terbit",
         publishedAt: dateFormatted,
-        filePath,
         previewContent: {
           pages: [
             {
@@ -297,10 +442,20 @@ export default function DashboardGuruPage() {
       setTitle("");
       setDescription("");
       setCanvasUrl("");
+      setSelectedFile(null);
+      setUploadedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       loadData();
     } catch (err) {
       console.error(err);
-      triggerToast("Gagal menerbitkan materi.");
+      const msg = getPublishErrorMessage(err);
+      triggerToast(
+        msg
+          ? `Gagal menerbitkan materi: ${msg}`
+          : "Gagal menerbitkan materi.",
+      );
     } finally {
       setIsPublishing(false);
     }
@@ -487,15 +642,33 @@ export default function DashboardGuruPage() {
             </h4>
 
             <p className="text-xs text-slate-300 max-w-sm mb-5 leading-relaxed">
-              Format yang diterima: PDF, presentasi PPT, atau dokumen modul
-              ajar. Anda dapat memilih berkas dari komputer atau HP.
+              Format yang diterima: PDF, presentasi PPT/PPTX (maks. 50 MB).
+              Tersimpan otomatis ke Cloudflare R2 atau Supabase Storage.
             </p>
+
+            {isUploadingFile && selectedFile && (
+              <div className="mb-4 px-4 py-2 rounded-xl bg-amber-950/60 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                <span>Mengunggah {selectedFile.name}...</span>
+              </div>
+            )}
+
+            {!isUploadingFile && uploadedFile && (
+              <div className="mb-4 px-4 py-2 rounded-xl bg-emerald-950/60 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  Siap terbit: <strong>{uploadedFile.fileName}</strong> (
+                  {uploadedFile.fileSize} ·{" "}
+                  {formatStorageLabel(uploadedFile.storageProvider)})
+                </span>
+              </div>
+            )}
 
             <button
               type="button"
               className="btn-glass px-5 py-2.5 text-xs font-semibold text-white group-hover:bg-blue-600 group-hover:border-blue-500 transition-all"
             >
-              Pilih berkas
+              {uploadedFile ? "Ganti berkas" : "Pilih berkas"}
             </button>
           </div>
         </div>

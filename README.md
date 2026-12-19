@@ -100,8 +100,8 @@ arsip-materi-sdn5/
     └── seed.sql               # Data awal siap eksekusi di Supabase SQL Editor
 ```
 
-### Migrasi ke Supabase Nanti
-Seluruh manipulasi data diisolasi rapi di `lib/storage.ts`. Saat backend Supabase siap:
-1. Jalankan `supabase/schema.sql` dan `supabase/seed.sql` di Supabase SQL Editor.
-2. Pasang `@supabase/supabase-js`.
-3. Ganti pemanggilan `localStorage` di `lib/storage.ts` dengan query client Supabase. Tidak perlu membongkar kode komponen tampilan sama sekali.
+### Menjalankan dengan Supabase (Mode Demo)
+
+Tambahkan `NEXT_PUBLIC_SUPABASE_URL` dan `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` ke `.env.local`, lalu jalankan `supabase/schema.sql` dan sesudahnya `supabase/demo-migration.sql` di Supabase SQL Editor. Migrasi kedua menyiapkan akun demo, bucket berkas, dan policy yang diperlukan oleh login demo berbasis browser. Aman dijalankan ulang jika sebagian migrasi sudah sempat berhasil. Tanpa policy ini, Supabase menolak penerbitan materi karena login demo tidak membuat sesi Supabase Auth.
+
+`demo-migration.sql` sengaja memberi akses baca/tulis publik untuk keperluan demo. Jangan gunakan policy tersebut untuk data produksi; gunakan autentikasi Supabase dan policy RLS yang membatasi akses per pengguna.

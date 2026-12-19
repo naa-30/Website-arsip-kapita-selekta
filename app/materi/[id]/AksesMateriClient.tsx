@@ -28,7 +28,7 @@ import {
   Clock,
   Sparkles,
 } from "lucide-react";
-import { supabase } from "@/lib/supabase";
+import { buildMaterialFileUrl, ensureFileExtension } from "@/lib/file-utils";
 
 interface AksesMateriClientProps {
   materialId: string;
@@ -145,10 +145,53 @@ export default function AksesMateriClient({
       return;
     }
 
+    if (material.kind === "canvas") {
+      window.open(
+        material.canvasUrl || "https://www.canva.com",
+        "_blank",
+        "noopener,noreferrer",
+      );
+      return;
+    }
+
     setIsDownloading(true);
 
     try {
-      // Confetti burst
+      const fileUrl = buildMaterialFileUrl(material, "download");
+      const response = await fetch(fileUrl);
+
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => ({}));
+        throw new Error(
+          errBody.error || "Berkas gagal diunduh dari penyimpanan.",
+        );
+      }
+
+      const blob = await response.blob();
+      const disposition = response.headers.get("content-disposition") || "";
+      const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      const asciiMatch = disposition.match(/filename="([^"]+)"/i);
+
+      const resolvedName = utf8Match
+        ? decodeURIComponent(utf8Match[1])
+        : asciiMatch
+          ? asciiMatch[1]
+          : ensureFileExtension(
+              material.fileName || material.title.replace(/\s+/g, "_"),
+              material.kind,
+              blob.type || material.mimeType,
+            );
+
+      const downloadUrl = URL.createObjectURL(blob);
+      const downloadLink = document.createElement("a");
+      downloadLink.href = downloadUrl;
+      downloadLink.download = resolvedName;
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      document.body.removeChild(downloadLink);
+      URL.revokeObjectURL(downloadUrl);
+
+      // Confetti burst + access log after successful download
       confetti({
         particleCount: 80,
         spread: 60,
@@ -156,52 +199,18 @@ export default function AksesMateriClient({
         colors: ["#0F6BFF", "#10B981", "#F59E0B", "#3B82F6"],
       });
 
-      // Log 'diunduh' in access history
       await AccessLogService.logAction(material, currentUser, "diunduh");
       const updatedLogs = await AccessLogService.getAll();
       setAccessLogs(updatedLogs);
 
-      // Download from Supabase Storage if filePath is available
-      if (material.filePath && supabase) {
-        const { data, error } = await supabase.storage
-          .from("materials")
-          .download(material.filePath);
-
-        if (error) throw error;
-
-        const downloadUrl = URL.createObjectURL(data);
-        const downloadLink = document.createElement("a");
-        downloadLink.href = downloadUrl;
-        downloadLink.download =
-          material.fileName ||
-          `${material.title.replace(/\s+/g, "_")}.${material.kind === "ppt" ? "pptx" : "pdf"}`;
-        document.body.appendChild(downloadLink);
-        downloadLink.click();
-        document.body.removeChild(downloadLink);
-        URL.revokeObjectURL(downloadUrl);
-        showToast(`Berkas "${material.title}" berhasil diunduh!`);
-        return;
-      }
-
-      // Fallback: Downloadable text summary if no file is available
-      const summaryBlob = new Blob(
-        [
-          `ARSIP MATERI TAMBAHAN SDN 5 WAY GALIH\n\nJudul Materi: ${material.title}\nMata Pelajaran: ${material.subject}\nKelas: ${material.grade}\nPenyusun: ${material.ownerName}\n\n${material.description}\n`,
-        ],
-        { type: "text/plain;charset=utf-8" },
-      );
-      const fallbackUrl = URL.createObjectURL(summaryBlob);
-      const fallbackLink = document.createElement("a");
-      fallbackLink.href = fallbackUrl;
-      fallbackLink.download = `${material.title.replace(/\s+/g, "_")}_ringkasan.txt`;
-      document.body.appendChild(fallbackLink);
-      fallbackLink.click();
-      document.body.removeChild(fallbackLink);
-      URL.revokeObjectURL(fallbackUrl);
-      showToast(`Ringkasan materi "${material.title}" berhasil diunduh!`);
+      showToast(`Berkas "${resolvedName}" berhasil diunduh!`);
     } catch (e) {
       console.error(e);
-      showToast("Terjadi kesalahan saat mengunduh berkas.");
+      showToast(
+        e instanceof Error
+          ? e.message
+          : "Terjadi kesalahan saat mengunduh berkas.",
+      );
     } finally {
       setIsDownloading(false);
     }

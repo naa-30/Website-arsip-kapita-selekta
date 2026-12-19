@@ -13,8 +13,10 @@ import {
   Layout,
   CheckCircle,
   HelpCircle,
-  Sparkles
+  Sparkles,
+  FileText
 } from 'lucide-react';
+import { buildMaterialFileUrl } from '@/lib/file-utils';
 
 interface DocumentPreviewProps {
   material: Material;
@@ -27,8 +29,17 @@ export default function DocumentPreview({
   isFullscreen,
   onToggleFullscreen,
 }: DocumentPreviewProps) {
+  const hasRealPdf = material.kind === 'pdf' && Boolean(material.filePath);
+  const [viewMode, setViewMode] = useState<'pdf' | 'summary'>(
+    hasRealPdf ? 'pdf' : 'summary'
+  );
   const [currentPage, setCurrentPage] = useState(1);
   const totalPages = material.kind === 'canvas' ? 1 : (material.pageCount || 14);
+  const pdfPreviewUrl = hasRealPdf
+    ? `${buildMaterialFileUrl(material, 'preview')}${
+        material.allowDownload ? '' : '#toolbar=0&navpanes=0'
+      }`
+    : '';
 
   const previewData = material.previewContent?.pages || [];
   const activePageData =
@@ -73,13 +84,26 @@ export default function DocumentPreview({
           <span className="text-slate-400 capitalize">{material.kind.toUpperCase()}</span>
         </div>
 
-        <button
-          onClick={onToggleFullscreen}
-          className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
-          title={isFullscreen ? 'Keluar Layar Penuh' : 'Buka Layar Penuh'}
-        >
-          {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-        </button>
+        <div className="flex items-center gap-2">
+          {hasRealPdf && (
+            <button
+              type="button"
+              onClick={() => setViewMode(viewMode === 'pdf' ? 'summary' : 'pdf')}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-900 border border-white/10 text-slate-300 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1.5"
+            >
+              <FileText className="w-3.5 h-3.5 text-blue-400" />
+              <span>{viewMode === 'pdf' ? 'Lihat Ringkasan' : 'Lihat PDF Asli'}</span>
+            </button>
+          )}
+
+          <button
+            onClick={onToggleFullscreen}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+            title={isFullscreen ? 'Keluar Layar Penuh' : 'Buka Layar Penuh'}
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+        </div>
       </div>
 
       {/* Main Preview Container (Paper/Slide sheet) */}
@@ -120,6 +144,17 @@ export default function DocumentPreview({
                 <ExternalLink className="w-4 h-4" />
               </a>
             </div>
+          </div>
+        ) : hasRealPdf && viewMode === 'pdf' ? (
+          /* Real Uploaded PDF Viewer */
+          <div className="rounded-2xl overflow-hidden border border-white/10 bg-slate-950 shadow-2xl">
+            <iframe
+              src={pdfPreviewUrl}
+              title={`Pratinjau PDF ${material.title}`}
+              className={`w-full bg-white ${
+                isFullscreen ? 'h-[calc(100vh-140px)]' : 'h-[520px]'
+              }`}
+            />
           </div>
         ) : (
           /* PDF / PPT White Educational Sheet (like the design) */
@@ -221,7 +256,7 @@ export default function DocumentPreview({
       </div>
 
       {/* Bottom Navigation Controls (◀ 1/14 ▶) */}
-      {material.kind !== 'canvas' && (
+      {material.kind !== 'canvas' && !(hasRealPdf && viewMode === 'pdf') && (
         <div className="flex items-center justify-center gap-4 mt-6 pt-3 border-t border-white/5">
           <button
             onClick={handlePrev}
