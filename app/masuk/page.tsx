@@ -54,14 +54,21 @@ function SignInContent() {
   };
 
   const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg('');
-    setIsLoading(true);
+  e.preventDefault();
+  setErrorMsg('');
+  setIsLoading(true);
 
-    setTimeout(() => {
-      // Validate credentials
+  setTimeout(() => {
+    // ===== SISWA: LANGSUNG MASUK TANPA AKUN =====
+      if (activeTab === 'siswa') {
+        AuthService.login('siswa001', 'siswa');
+        router.push(redirectTarget || '/#katalog');
+        return;
+      }
+
+      // ===== GURU: WAJIB LOGIN =====
       if (!loginId.trim()) {
-        setErrorMsg('Silakan masukkan ID atau email Anda.');
+        setErrorMsg('Silakan masukkan NIP atau email Anda.');
         setIsLoading(false);
         return;
       }
@@ -72,25 +79,17 @@ function SignInContent() {
         return;
       }
 
-      // Check demo password match
       if (password !== 'demo1234') {
-        setErrorMsg('Kata sandi salah. Untuk akun demo, gunakan kata sandi: demo1234');
+        setErrorMsg('Kata sandi salah. Untuk akun demo, gunakan: demo1234');
         setIsLoading(false);
         return;
       }
 
-      const user = AuthService.login(loginId, activeTab);
+      const user = AuthService.login(loginId, 'guru');
       if (user) {
-        // Successful login
-        if (redirectTarget) {
-          router.push(redirectTarget);
-        } else if (activeTab === 'guru') {
-          router.push('/guru');
-        } else {
-          router.push('/#katalog');
-        }
+        router.push(redirectTarget || '/guru');
       } else {
-        setErrorMsg('Gagal masuk. Silakan periksa kembali NIS/NIP atau hubungi admin.');
+        setErrorMsg('Gagal masuk. Periksa NIP atau hubungi admin.');
         setIsLoading(false);
       }
     }, 350);
@@ -217,23 +216,20 @@ function SignInContent() {
               )}
 
               {/* Sign In Form */}
+              {activeTab === 'guru' ? ( 
               <form onSubmit={handleSubmit} className="space-y-5">
                 
                 {/* Login ID Input */}
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-2">
-                    {activeTab === 'siswa' ? 'NIS / NISN atau email' : 'NIP atau email'}
+                    NIP atau email
                   </label>
                   <input
                     type="text"
                     required
                     value={loginId}
                     onChange={(e) => setLoginId(e.target.value)}
-                    placeholder={
-                      activeTab === 'siswa'
-                        ? 'Contoh: siswa001 atau NISN'
-                        : 'Contoh: guru4 atau email'
-                    }
+                    placeholder="Contoh: guru4 atau email"
                     className="w-full glass-input px-4 py-3 rounded-xl text-sm"
                   />
                 </div>
@@ -285,6 +281,7 @@ function SignInContent() {
                 </div>
 
                 {/* Submit Button */}
+                {/* Submit Button */}
                 <button
                   type="submit"
                   disabled={isLoading}
@@ -293,12 +290,32 @@ function SignInContent() {
                   {isLoading ? (
                     <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
                   ) : (
-                    <span>
-                      {activeTab === 'siswa' ? 'Masuk sebagai Siswa' : 'Masuk sebagai Guru'}
-                    </span>
+                    <span>Masuk sebagai Guru</span>
                   )}
                 </button>
               </form>
+              ) : (
+                <div className="space-y-4 text-center py-6">
+                  <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center">
+                    <User className="w-8 h-8 text-emerald-400" />
+                  </div>
+                  <h3 className="text-lg font-semibold text-white">Akses Siswa Terbuka</h3>
+                  <p className="text-sm text-slate-400">
+                    Kamu tidak perlu akun. Klik tombol di bawah untuk langsung melihat katalog materi.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      AuthService.login('siswa001', 'siswa');
+                      router.push(redirectTarget || '/#katalog');
+                    }}
+                    className="w-full btn-primary py-3.5 px-4 text-sm font-semibold flex items-center justify-center gap-2 shadow-xl shadow-blue-500/25"
+                  >
+                    <BookOpen className="w-4 h-4" />
+                    Masuk & Lihat Materi
+                  </button>
+                </div>
+              )}
 
               {/* Bottom Note */}
               <p className="text-xs text-slate-400 text-center mt-6 leading-relaxed">
